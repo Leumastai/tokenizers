@@ -6,9 +6,8 @@
 #include <algorithm>
 #include <utility>
 
-//an hash function used to hash std::pair for std::unordered
-struct pair_hash { //  we used struct because we needed a safe const hash fucntion and that can only be achieved with a member function
-    inline size_t operator()(const std::pair<int, int>& v) const { // use inline for small frequently used functions, helping reduce function call overhead
+struct pair_hash { 
+    inline size_t operator()(const std::pair<int, int>& v) const { 
         return std::hash<int>{}(v.first) ^ (std::hash<int>{}(v.second) << 1);
     }
 };
@@ -51,53 +50,30 @@ std::vector<std::string> original_BPE(const std::string& text, const int contigu
 
 
 // modified implementation of BPE for LLMs
-MBPE modified_BPE(const std::vector<int>& tokens, const int& num_merges) {
-
-    // find the most common pair of byte in the vect
-    std::unordered_map<std::pair<int, int>, int, pair_hash> freq_byte; // since std::pair can't be hased automatically, we had to do it ourselvve
-    for (int i = 0; i + 1 < tokens.size(); ++i) { // condition it should run on
-        
-        std::pair<int, int> token_pairs;
-        token_pairs.first = tokens[i];
-        token_pairs.second = tokens[i+1];
-        
-        freq_byte[token_pairs]++;
-    }
-
-    //sort the unorderedmap by converting to a vector
-    // get the max by moving the data to a vector
-    std::vector<std::pair<std::pair<int, int>, int>> vec_byte(freq_byte.begin(), freq_byte.end());
-    std::sort(vec_byte.begin(), vec_byte.end(), [](const auto& a, const auto& b) {
-        // primary condition to sort with frequency second element
-        if (a.second != b.second) {
-            return a.second > b.second;
-        }
-
-        // secondary condition (tie-breaker)
-        return a.first < b.first;
-    });
-
-    // create new tokens with the encoded byte
-    PairsMap pair_byte_mapper; // map the pair_byte for decoding purpose
-
-    size_t z = 0;
-    std::vector<int> current_tokens = tokens;
-    while (z < num_merges) { // you can use a whole lot of condition, another one is if you want to merge all bytepairs greater than one
-        
-        int id =  256 + z;
-        if (z > vec_byte.size() -1) // if the total number of bytes is not up to the num of merges
-            break;
-
-        if (vec_byte[z].second > 1) { // only consider bytepair that are greater than one
-            std::cout << vec_byte[z].second << std::endl;
-            current_tokens = merge(current_tokens, vec_byte[z].first, id);
-            pair_byte_mapper[id] = vec_byte[z].first;
-        }
-        ++z;
+MBPE modified_BPE(std::vector<int> tokens, int num_merges) {
+    PairsMap pair_byte_mapper;
     
-    }
+    for (int z = 0; z < num_merges; ++z) {
+        std::unordered_map<std::pair<int, int>, int, pair_hash> counts;
+        for (size_t i = 0; i + 1 < tokens.size(); ++i) {
+            counts[{tokens[i], tokens[i+1]}]++;
+        }
 
-    return {current_tokens, pair_byte_mapper};
+        if (counts.empty()) break;
+        auto best_pair = std::max_element(counts.begin(), counts.end(), 
+            [](const auto& a, const auto& b) {
+                if (a.second != b.second) return a.second < b.second;
+                return a.first < b.first; 
+            });
+
+        if (best_pair->second < 2) break; // stop if no pairs repeat
+
+        int new_id = 256 + z;
+        tokens = merge(tokens, best_pair->first, new_id);
+        pair_byte_mapper[new_id] = best_pair->first;
+    }
+    
+    return {tokens, pair_byte_mapper};
 }
 
 template<size_t N>
@@ -107,12 +83,11 @@ void decode_BPE(int (&encoded_byte)[N], const MBPE& result) {
     int size = sizeof(encoded_byte) / sizeof(encoded_byte[0]);
 
     for (int z = 0; z < size; ++z) {
-        if (encoded_byte[z] > 255) { // z has to be greater than 255 since, that what we used to map
-            // PairsMap::iterator pairs = result.mapper.find(encoded_byte[z]);
-            PairsMap::const_iterator pairs = result.mapper.find(encoded_byte[z]); // since result coming in is const
+        if (encoded_byte[z] > 255) { 
+            PairsMap::const_iterator pairs = result.mapper.find(encoded_byte[z]); 
 
             if (pairs != result.mapper.end()) {
-                decoded_byte.push_back(pairs->second.first);  //arrow operator. without arrow operator, you first dereference then access (*pairs).first
+                decoded_byte.push_back(pairs->second.first);
                 decoded_byte.push_back(pairs->second.second);
             }
         } else {
@@ -130,43 +105,6 @@ void decode_BPE(int (&encoded_byte)[N], const MBPE& result) {
 }
 
 int main() {
-
-    // we'll review this later.
-    const char RANDOM_BYTE[10] = {
-        'Y', 'Z', 'T', 'J', 'P', 'G', 'M', 'Q', 'D', 'F'
-    };
-
-    std::string text {"aaffabdaaabbacffab"};
-    int iteration {3};
-    int contiguous_lenght {2};
-
-    std::vector<std::string> splited_text;
-    splited_text = original_BPE(text, contiguous_lenght, iteration);
-
-    std::unordered_map<std::string, size_t> count_pairs;
-    for (const auto& c: splited_text) {
-        // std::cout << c << std::endl;
-        count_pairs[c]++;
-    }
-
-    int counter = 0;
-    std::unordered_map<std::string, std::string> byte_map;
-    for (const auto& d: count_pairs) {
-        if (d.second >= 2) {
-            byte_map[d.first] = RANDOM_BYTE[counter];
-            counter++;
-        }
-    }
-
-    for (const auto& v: byte_map) {
-        std::replace(splited_text.begin(), splited_text.end(), v.first, v.second);
-    }
-    
-    for (const auto& i: splited_text) {
-        // std::cout << i.first << "->" << i.second << std::endl;
-        std::cout << i << std::endl;
-    }
-
 
     // ===================== // ===================== // =================
     // BPE Modified
@@ -201,11 +139,6 @@ int main() {
         std::cout << p << ", ";
 
     
-    
-    // for (const auto& i: vec_byte){
-    //     std::cout << '(' << i.first.first << ", " << i.first.second << ") " << "->" << i.second << std::endl;
-    //     // std::cout << '(' << i.first << ", " << i.second << ") " << std::endl;
-    // }
 
     // ================================================================
     // ========================= decoder ==============================
@@ -231,16 +164,6 @@ std::vector<int> merge(const std::vector<int>& tokens, const std::pair<int, int>
     
     std::vector<int> new_tokens;
     new_tokens.reserve(tokens.size()); // vector can never be laarger than the original
-
-    // for (int i = 0; i + 1 < tokens.size(); ++i) {
-    //     std::pair<int, int> token_byte = {tokens[i], tokens[i+1]};
-    //     if (token_byte == pair_byte) {
-    //         new_tokens.push_back(id);
-    //         ++i;
-    //     } else {
-    //         new_tokens.push_back(tokens[i]);
-    //     }
-    // }
 
     size_t i = 0;
     while (i < tokens.size()) {
